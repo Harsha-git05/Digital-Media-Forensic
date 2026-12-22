@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Media Forensics</title>
+<style>
+  :root { --bg:#d7efec; --card:#fff; --ink:#14212e; --mute:#566573; --line:#c5ced6; color-scheme:light dark; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f2b2e; --card:#1a2444; --ink:#eef1f4; --mute:#a7b5c2; --line:#3c5065; } }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:2rem 1rem; background:var(--bg); color:var(--ink); font:16px/1.5 "Segoe UI", system-ui, sans-serif; }
+  main { max-width:1100px; margin:auto; }
+  h1 { margin:0; font-size:2rem; }
+  p { margin:.4rem 0; }
+  .mute { color:var(--mute); }
+  .grid { display:grid; gap:1rem; margin-top:1.5rem; grid-template-columns:repeat(3, minmax(0, 1fr)); align-items:start; }
+  section { text-align:center; background:color-mix(in srgb, var(--c) 10%, var(--card)); border-top:6px solid var(--c); padding:1.25rem; min-width:0; overflow-wrap:anywhere; }
+  .icon { width:110px; height:110px; padding:18px; border-radius:50%; background:var(--c); color:#fff; fill:none; stroke:currentColor; stroke-width:4; stroke-linecap:round; stroke-linejoin:round; }
+  h2 { margin:0; font-size:1.25rem; }
+  .drop { display:block; margin:1rem 0; padding:1.5rem .75rem; border:2px dashed var(--line); text-align:center; }
+  .drop.over { border-color:var(--c); }
+  input { max-width:100%; margin-top:.5rem; }
+  button { width:100%; padding:.7rem; border:0; background:var(--c); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  img, audio, video { max-width:100%; width:100%; margin-top:.5rem; }
+  .verdict { font-size:1.2rem; font-weight:600; margin-top:1rem; }
+  a { color:inherit; }
+  @media (max-width:600px) { .grid { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>Media Forensics</h1>
+  <p class="mute">Choose the section that matches your file. Results are automated estimates, not proof.</p>
+  <div class="grid" id="grid"></div>
+</main>
+<script>
+// Works from FastAPI (port 8000) or VS Code Live Server (port 5500)
+const API = location.port === "5500" ? `http://${location.hostname}:8000` : "";
+
+const TYPES = [
+  { kind:"image", title:"Image", color:"#1565c0", icon:'<rect x="8" y="12" width="48" height="40" rx="4"/><circle cx="22" cy="25" r="5"/><path d="M10 48l15-15 10 10 8-8 13 13"/>', max:100, ext:[".jpg",".jpeg",".png",".webp"] },
+  { kind:"audio", title:"Audio", color:"#2e7d32", icon:'<path d="M8 28v8M16 20v24M24 26v12M32 10v44M40 22v20M48 16v32M56 28v8"/>', max:100, ext:[".wav",".mp3",".flac",".m4a"] },
+  { kind:"video", title:"Video", color:"#c62828", icon:'<rect x="8" y="14" width="48" height="36" rx="6"/><path d="M27 24l14 8-14 8z" fill="currentColor"/>', max:500, ext:[".mp4",".avi",".mov",".mkv"] }
+];
+
+function add(parent, tag, text, cls) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (cls) el.className = cls;
+  parent.appendChild(el);
+  return el;
+}
+
+for (const t of TYPES) {
+  const box = add(document.getElementById("grid"), "section");
+  box.style.setProperty("--c", t.color);
+  box.insertAdjacentHTML("beforeend", `<svg class="icon" viewBox="0 0 64 64" aria-hidden="true">${t.icon}</svg>`);
+  add(box, "h2", t.title);
+  add(box, "p", `${t.ext.join(", ")} up to ${t.max} MB`, "mute");
+
+  const drop = add(box, "label", `Drop ${t.kind} file here or choose one`, "drop");
+  const input = add(drop, "input");
+  input.type = "file";
+  input.accept = t.ext.join(",");
+
+  const button = add(box, "button", `Analyse ${t.kind}`);
+  button.disabled = true;
+  const status = add(box, "p");
+  status.setAttribute("role", "status");
+  const output = add(box, "div");
+  let file = null, busy = false;
+
+  function pick(f) {
+    if (busy || !f) return;
+    output.replaceChildren();
+    file = null;
+    const ext = "." + f.name.split(".").pop().toLowerCase();
+    if (!t.ext.includes(ext)) status.textContent = `This section accepts only ${t.ext.join(", ")}`;
+    else if (f.size > t.max * 1024 * 1024) status.textContent = `The file must be ${t.max} MB or smaller.`;
+    else { file = f; status.textContent = `Selected: ${f.name}`; }
+    button.disabled = !file;
+  }
+
+  input.onchange = () => pick(input.files[0]);
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); pick(e.dataTransfer.files[0]); };
+
+  button.onclick = async () => {
+    busy = true;
+    button.disabled = input.disabled = true;
+    output.replaceChildren();
+    status.textContent = "Uploading and analysing. Large files can take several minutes.";
+    try {
+      const body = new FormData();
+      body.append("file", file);
+      const res = await fetch(`${API}/analyze`, { method:"POST", body });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `Server error ${res.status}. Check the terminal.`);
+      show(output, data);
+      status.textContent = "Analysis complete.";
+    } catch (err) {
+      status.textContent = `Analysis failed: ${err.message}`;
+    }
+    busy = false;
+    button.disabled = input.disabled = false;
+  };
+}
+
+function show(out, r) {
+  if (r.verdict) add(out, "p", r.verdict, "verdict");
+  if (r.audio_verdict) add(out, "p", `Audio track: ${r.audio_verdict}`);
+  if (r.ai_score != null) add(out, "p", `AI score: ${r.ai_score}`);
+  if (r.edited_area != null) add(out, "p", `Edited area: ${r.edited_area}`);
+
+  const player = add(out, r.kind === "image" ? "img" : r.kind);
+  player.src = `${API}/original/${r.id}`;
+  if (r.kind === "image") player.alt = "Uploaded image";
+  else player.controls = true;
+
+  for (const b of r.regions || []) add(out, "p", `Region: x=${b.x}, y=${b.y}, ${b.width} × ${b.height}`);
+  for (const s of [...(r.timeline || []), ...(r.audio_timeline || [])])
+    add(out, "p", `${s.start.toFixed(1)}s to ${s.end.toFixed(1)}s: score ${s.score.toFixed(2)}`);
+
+  for (const [label, name] of Object.entries(r.files || {})) {
+    add(out, "p", label);
+    const img = add(out, "img");
+    img.src = `${API}/result/${r.id}/${name}`;
+    img.alt = label;
+  }
+  for (const note of r.notes || []) add(out, "p", note, "mute");
+
+  const link = add(add(out, "p"), "a", "Download PDF report");
+  link.href = `${API}/report/${r.id}`;
+}
+</script>
+</body>
+</html>
